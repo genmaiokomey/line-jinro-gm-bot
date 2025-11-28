@@ -1,0 +1,20 @@
+{
+  "name": "line-jinro-gm-bot",
+  "version": "1.0.0",
+  "description": "LINE Werewolf GM bot with rich menu UI",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "nodemon src/index.js",
+    "setup:richmenu": "node src/lineRichmenu.js"
+  },
+  "dependencies": {
+    "@line/bot-sdk": "^7.5.2",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "uuid": "^9.0.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.0"
+  }
+}
