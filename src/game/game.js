@@ -1,11 +1,10 @@
 // src/game/game.js
 const { ROLES, DEFAULT_ROLE_COUNTS } = require('./roles');
-const { v4: uuidv4 } = require('uuid');
 
 const PHASES = {
   LOBBY: 'lobby',
-  NIGHT: 'night',
   DAY: 'day',
+  NIGHT: 'night',
   FINISHED: 'finished',
 };
 
@@ -15,7 +14,6 @@ class Player {
     this.displayName = displayName;
     this.roleId = null;
     this.alive = true;
-    this.isReady = false;
   }
 }
 
@@ -33,8 +31,77 @@ class Game {
     this.protectionTonight = new Set(); // userId set
     this.votes = new Map(); // voterId -> targetId|null
 
-    this.lastLynched = null; // {playerId, roleId} or null
+    this.lastLynched = null; // { playerId, roleId } or null
     this.winners = null; // 'village' | 'werewolf'
+
+    // 部屋設定（時間はエンジンでは使わず、あくまで設定値）
+    this.settings = {
+      daySeconds: 300,
+      voteSeconds: 120,
+      nightSeconds: 120,
+      tiePolicy: 'no-lynch', // 'no-lynch' | 'random-lynch'
+      seerFirstDayMode: 'random-white', // 'random-white' | 'none'
+    };
+  }
+
+  // ========== SETTINGS ==========
+
+  setTimePreset(preset) {
+    // 本番では UI から preset を変える想定
+    if (preset === 'short') {
+      this.settings.daySeconds = 60;
+      this.settings.voteSeconds = 60;
+      this.settings.nightSeconds = 60;
+    } else if (preset === 'long') {
+      this.settings.daySeconds = 600;
+      this.settings.voteSeconds = 300;
+      this.settings.nightSeconds = 180;
+    } else {
+      // normal
+      this.settings.daySeconds = 300;
+      this.settings.voteSeconds = 120;
+      this.settings.nightSeconds = 120;
+    }
+    this.settings.timePreset = preset;
+  }
+
+  setTiePolicy(policy) {
+    if (policy === 'random-lynch') {
+      this.settings.tiePolicy = 'random-lynch';
+    } else {
+      this.settings.tiePolicy = 'no-lynch';
+    }
+  }
+
+  setSeerFirstDayMode(mode) {
+    if (mode === 'none') {
+      this.settings.seerFirstDayMode = 'none';
+    } else {
+      this.settings.seerFirstDayMode = 'random-white';
+    }
+  }
+
+  getSettingsSummary() {
+    const lines = [];
+    lines.push('【現在の時間・ルール設定】');
+    lines.push(
+      `昼: ${this.settings.daySeconds}秒 / 投票: ${this.settings.voteSeconds}秒 / 夜: ${this.settings.nightSeconds}秒`
+    );
+    lines.push(
+      `同票時: ${
+        this.settings.tiePolicy === 'random-lynch'
+          ? 'ランダムで1人処刑'
+          : '誰も処刑しない'
+      }`
+    );
+    lines.push(
+      `占い師 初日: ${
+        this.settings.seerFirstDayMode === 'random-white'
+          ? 'ランダム白占いあり'
+          : '占いなし'
+      }`
+    );
+    return lines.join('\n');
   }
 
   // ========== LOBBY & ROOM SETUP ==========
@@ -43,22 +110,13 @@ class Game {
     if (!this.players.has(userId)) {
       this.players.set(userId, new Player(userId, name));
     }
-    const p = this.players.get(userId);
-    p.isReady = false;
-    return p;
+    return this.players.get(userId);
   }
 
   leave(userId) {
     const p = this.players.get(userId);
     if (!p) return null;
     this.players.delete(userId);
-    return p;
-  }
-
-  toggleReady(userId) {
-    const p = this.players.get(userId);
-    if (!p) return null;
-    p.isReady = !p.isReady;
     return p;
   }
 
@@ -80,6 +138,8 @@ class Game {
       });
     const total = Object.values(this.roleConfig).reduce((a, b) => a + b, 0);
     lines.push(`合計: ${total}人想定 / 現在の参加者: ${this.players.size}人`);
+    lines.push('');
+    lines.push(this.getSettingsSummary());
     return lines.join('\n');
   }
 
@@ -111,11 +171,11 @@ class Game {
     playersArr.forEach((p, idx) => {
       p.roleId = roleList[idx];
       p.alive = true;
-      p.isReady = false;
     });
 
     this.roleAssigned = true;
-    this.phase = PHASES.NIGHT;
+    // ★ 1日目の昼から開始
+    this.phase = PHASES.DAY;
     this.day = 1;
     this.nightActions.clear();
     this.protectionTonight.clear();
@@ -124,7 +184,7 @@ class Game {
     this.winners = null;
   }
 
-  // ========== NIGHT ==========
+  // ========== COMMON HELPERS ==========
 
   getAlivePlayers() {
     return Array.from(this.players.values()).filter((p) => p.alive);
@@ -135,7 +195,7 @@ class Game {
   }
 
   getRole(player) {
-    if (!player.roleId) return null;
+    if (!player || !player.roleId) return null;
     return ROLES[player.roleId];
   }
 
@@ -144,6 +204,8 @@ class Game {
     if (!role || !role.nightActions) return [];
     return role.nightActions;
   }
+
+  // ========== NIGHT ==========
 
   setNightAction(userId, actionId, targetId = null) {
     if (this.phase !== PHASES.NIGHT) {
@@ -178,7 +240,7 @@ class Game {
       const role = this.getRole(p);
       if (!role) continue;
       const hasNightAction = (role.nightActions || []).length > 0;
-      if (!hasNightAction) continue;
+      if (!hasNightAction) continue; // 能動行動なしの役はスキップ
       if (!this.nightActions.has(p.id)) {
         return false;
       }
@@ -204,7 +266,9 @@ class Game {
       if (!role) continue;
       const actionInfo = this.nightActions.get(p.id);
       if (!actionInfo) continue;
-      const action = (role.nightActions || []).find((a) => a.id === actionInfo.actionId);
+      const action = (role.nightActions || []).find(
+        (a) => a.id === actionInfo.actionId
+      );
       if (!action) continue;
 
       const target = actionInfo.targetId ? this.getPlayer(actionInfo.targetId) : null;
@@ -218,11 +282,9 @@ class Game {
         case 'CHECK_ALIGNMENT_WOLF': {
           if (!target) break;
           const tRole = this.getRole(target);
-          const isWolf =
-            tRole &&
-            (tRole.alignment === 'werewolf' || tRole.alignment === 'werewolfSupport');
-          const txt = `【占い結果】${target.displayName} は ${
-            isWolf ? '人狼陣営です。' : '人狼陣営ではありません。'
+          const isWolf = tRole && tRole.id === 'werewolf'; // 狂人は「人狼ではない」
+          const txt = `【占い結果】${target.displayName} の役職は ${
+            isWolf ? '人狼でした。' : '人狼ではありませんでした。'
           }`;
           pushUser(messagesToUsers, p.id, txt);
           break;
@@ -246,12 +308,35 @@ class Game {
     }
 
     if (killedTonight.length === 0) {
-      messagesToGroup.push(`【${this.day}日目の夜の結果】\n昨夜は死人はいませんでした。`);
+      messagesToGroup.push(
+        `【${this.day}日目の夜の結果】\n昨夜は死人はいませんでした。`
+      );
     } else {
       const names = killedTonight.map((t) => t.displayName).join(' / ');
       messagesToGroup.push(
         `【${this.day}日目の夜の結果】\n${names} が襲撃されて死亡しました。`
       );
+    }
+
+    // 3. 霊能結果（処刑された人を夜に見る）
+    if (this.lastLynched) {
+      const lynchedPlayer = this.getPlayer(this.lastLynched.playerId);
+      const lynchedRole = ROLES[this.lastLynched.roleId];
+      const lynchedName = lynchedPlayer
+        ? lynchedPlayer.displayName
+        : '不明なプレイヤー';
+
+      const aliveNow = this.getAlivePlayers();
+      for (const p of aliveNow) {
+        const role = this.getRole(p);
+        if (!role || role.id !== 'medium') continue;
+
+        const isWerewolfRole = lynchedRole && lynchedRole.id === 'werewolf'; // 狂人はNG
+        const txt = `【霊能結果】あなたが見た処刑者 ${lynchedName} の役職は ${
+          isWerewolfRole ? '人狼でした。' : '人狼ではありませんでした。'
+        }`;
+        pushUser(messagesToUsers, p.id, txt);
+      }
     }
 
     // 夜のデータリセット
@@ -265,6 +350,8 @@ class Game {
       this.winners = winner;
       messagesToGroup.push(this.buildWinnerMessage());
     } else {
+      // 夜明け → 日付を +1 して昼へ
+      this.day++;
       this.phase = PHASES.DAY;
       this.votes.clear();
     }
@@ -304,9 +391,12 @@ class Game {
       throw new Error('まだ全員の投票が終わっていません。');
     }
     const tally = new Map(); // targetId -> count
-    for (const [voterId, targetId] of this.votes.entries()) {
+    for (const [, targetId] of this.votes.entries()) {
       tally.set(targetId, (tally.get(targetId) || 0) + 1);
     }
+
+    const messagesToGroup = [];
+    const messagesToUsers = {};
 
     let maxCount = -1;
     let candidates = [];
@@ -319,47 +409,45 @@ class Game {
       }
     }
 
-    const messagesToGroup = [];
-    const messagesToUsers = {};
+    let lynched = null;
 
     if (candidates.length !== 1) {
-      messagesToGroup.push(
-        `【${this.day}日目の投票結果】\n票が割れて処刑者は決まりませんでした。`
-      );
-      this.phase = PHASES.NIGHT;
-      this.day++;
-      this.nightActions.clear();
-      return { messagesToGroup, messagesToUsers, lynched: null };
-    }
-
-    const lynchedId = candidates[0];
-    const lynched = this.getPlayer(lynchedId);
-    if (lynched && lynched.alive) {
-      lynched.alive = false;
-      messagesToGroup.push(
-        `【${this.day}日目の投票結果】\n${lynched.displayName} が処刑により死亡しました。`
-      );
-      this.lastLynched = { playerId: lynched.id, roleId: lynched.roleId };
-    }
-
-    // 霊能者への通知
-    if (this.lastLynched) {
-      const lynchedRole = ROLES[this.lastLynched.roleId];
-      const alive = this.getAlivePlayers();
-      for (const p of alive) {
-        const role = this.getRole(p);
-        if (!role) continue;
-        const triggers = role.triggers || {};
-        if (!triggers.onLynchResolved) continue;
-        if (triggers.onLynchResolved.includes('REVEAL_LYNCHED_ALIGNMENT_TO_SELF')) {
-          const align = lynchedRole ? lynchedRole.alignment : null;
-          let txt = `【霊能結果】${lynched.displayName} の陣営は `;
-          if (align === 'werewolf') txt += '人狼陣営でした。';
-          else if (align === 'werewolfSupport') txt += '人狼陣営（狂人など）でした。';
-          else if (align === 'village') txt += '村人陣営でした。';
-          else txt += '不明です。';
-          pushUser(messagesToUsers, p.id, txt);
+      // 同票
+      if (this.settings.tiePolicy === 'random-lynch') {
+        const chosenId =
+          candidates[Math.floor(Math.random() * candidates.length)];
+        lynched = this.getPlayer(chosenId);
+        if (lynched && lynched.alive) {
+          lynched.alive = false;
+          messagesToGroup.push(
+            `【${this.day}日目の投票結果】\n票が割れたため、ランダムで ${lynched.displayName} が処刑されました。`
+          );
+          this.lastLynched = { playerId: lynched.id, roleId: lynched.roleId };
+        } else {
+          messagesToGroup.push(
+            `【${this.day}日目の投票結果】\n票が割れましたが、有効な処刑対象がいませんでした。`
+          );
         }
+      } else {
+        // 誰も処刑しない
+        messagesToGroup.push(
+          `【${this.day}日目の投票結果】\n票が割れて処刑者は決まりませんでした。`
+        );
+        // lastLynched は更新しない
+      }
+    } else {
+      const lynchedId = candidates[0];
+      lynched = this.getPlayer(lynchedId);
+      if (lynched && lynched.alive) {
+        lynched.alive = false;
+        messagesToGroup.push(
+          `【${this.day}日目の投票結果】\n${lynched.displayName} が処刑により死亡しました。`
+        );
+        this.lastLynched = { playerId: lynched.id, roleId: lynched.roleId };
+      } else {
+        messagesToGroup.push(
+          `【${this.day}日目の投票結果】\n処刑対象のプレイヤーが見つかりませんでした。`
+        );
       }
     }
 
@@ -370,8 +458,8 @@ class Game {
       this.winners = winner;
       messagesToGroup.push(this.buildWinnerMessage());
     } else {
+      // 夜へ（同票で誰も処刑されなくても夜には進む）
       this.phase = PHASES.NIGHT;
-      this.day++;
       this.nightActions.clear();
     }
 
@@ -386,12 +474,20 @@ class Game {
       const r = this.getRole(p);
       return r && r.alignment === 'werewolf';
     });
-    const villages = alive.filter((p) => {
+    const supports = alive.filter((p) => {
       const r = this.getRole(p);
-      return r && r.alignment === 'village';
+      return r && r.alignment === 'werewolfSupport';
     });
+
+    const wolfSide = wolves.length + supports.length;
+    const others = alive.length - wolfSide;
+
+    // 生存中の「人狼」が 0 → 村人陣営の勝利（狂人だけ残ってもダメ）
     if (wolves.length === 0) return 'village';
-    if (wolves.length >= villages.length) return 'werewolf';
+
+    // 人狼 + 狂人 >= その他 → 人狼側の勝利
+    if (wolfSide >= others) return 'werewolf';
+
     return null;
   }
 
@@ -437,17 +533,19 @@ class Game {
         txt += '人狼陣営です。夜に1人を襲撃して殺すことができます。';
         break;
       case 'seer':
-        txt += '村人陣営です。夜に1人を占い、人狼陣営かどうかを知ることができます。';
+        txt +=
+          '村人陣営です。夜に1人を占い、その役職が人狼かどうかを知ることができます。';
         break;
       case 'medium':
         txt +=
-          '村人陣営です。昼に処刑されたプレイヤーの陣営が夜にわかります(霊能結果)。';
+          '村人陣営です。昼に処刑されたプレイヤーの役職が「人狼か・人狼ではないか」を、次の夜に知ることができます。';
         break;
       case 'hunter':
         txt += '村人陣営です。夜に1人を護衛し、人狼の襲撃から守ることができます。';
         break;
       case 'madman':
-        txt += '人狼陣営を勝たせることを目指す狂人です。人狼の仲間ですが襲撃はできません。';
+        txt +=
+          '人狼側を勝たせることを目指す狂人です。襲撃はできませんが、カウントは人狼陣営側に入ります。';
         break;
       default:
         txt += '特殊能力は設定されていません。';

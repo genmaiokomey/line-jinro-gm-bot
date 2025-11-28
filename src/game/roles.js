@@ -9,15 +9,9 @@ const ROLES = {
     id: 'villager',
     name: '市民',
     alignment: 'village',
-    priority: 100, // 処理順のため
-    nightActions: [
-      {
-        id: 'idle',
-        label: 'なにもしない',
-        type: 'NONE',        // 対象なし
-        effect: 'NONE',      // 何もしない
-      },
-    ],
+    priority: 100, // 処理順のため（拡張用）
+    // 市民は夜に能動行動しない
+    nightActions: [],
     triggers: {},
   },
 
@@ -70,17 +64,12 @@ const ROLES = {
     name: '霊能者',
     alignment: 'village',
     priority: 60,
-    nightActions: [
-      {
-        id: 'idle',
-        label: 'なにもしない',
-        type: 'NONE',
-        effect: 'NONE',
-      },
-    ],
+    // 霊能者は夜に能動行動しない（ボタン不要）
+    nightActions: [],
     triggers: {
-      // 昼の処刑結果のあとに発動
-      onLynchResolved: ['REVEAL_LYNCHED_ALIGNMENT_TO_SELF'],
+      // 実処理は engine 側で「夜に前日処刑者を自動で見る」形で実装
+      // ここはメタ情報として残しておく
+      onNight: ['REVEAL_LAST_LYNCHED_ROLE_TO_SELF'],
     },
   },
 
@@ -109,16 +98,10 @@ const ROLES = {
   madman: {
     id: 'madman',
     name: '狂人',
-    alignment: 'werewolfSupport',
+    alignment: 'werewolfSupport', // 人狼陣営カウントには入るが、人狼判定ではない
     priority: 90,
-    nightActions: [
-      {
-        id: 'idle',
-        label: 'なにもしない',
-        type: 'NONE',
-        effect: 'NONE',
-      },
-    ],
+    // 狂人も能動的な夜行動なし
+    nightActions: [],
     triggers: {},
   },
 };

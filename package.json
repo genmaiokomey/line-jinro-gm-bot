@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
-    "setup:richmenu": "node src/lineRichmenu.js"
+    "setup:richmenu": "node src/lineRichmenu.js",
+    "debug": "node debug/simulate.js"
   },
   "dependencies": {
     "@line/bot-sdk": "^7.5.2",
